@@ -1400,7 +1400,7 @@ async function loadDetail() {
   try {
     const [scan, loc] = await Promise.all([
       api.scanGame(accountId, g.app_id),
-      api.listLocal(g.slug),
+      api.listLocal(g.slug, g.app_id),
     ]);
     diskScan = scan;
     locals = loc;

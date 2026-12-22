@@ -23,8 +23,8 @@ fn load() -> Option<(SteamInstall, Arc<AppInfo>)> {
             return None;
         }
     };
-    let bytes = std::fs::read(steam.appcache_appinfo()).expect("đọc appinfo.vdf");
-    let appinfo = Arc::new(AppInfo::parse(&bytes).expect("parse appinfo.vdf"));
+    // Không truyền bản lưu: test này đọc đúng những gì Steam có trên máy.
+    let appinfo = Arc::new(AppInfo::load(&steam, None).expect("nạp appinfo của Steam"));
     Some((steam, appinfo))
 }
 

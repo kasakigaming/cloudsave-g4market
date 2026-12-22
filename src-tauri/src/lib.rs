@@ -35,6 +35,7 @@ pub mod preview;
 pub mod remote_blob;
 pub mod restore;
 pub mod scan;
+pub mod server;
 pub mod state;
 pub mod steam;
 pub mod steam_cloud;
@@ -128,6 +129,19 @@ pub fn run() {
         ])
         .run(context)
         .expect("không khởi động được cửa sổ Tauri");
+}
+
+/// Headless: chạy engine + HTTP server (không cửa sổ Tauri) cho G4Play launcher.
+/// Gọi bằng `SaveKeeper.exe --serve <port>`.
+pub fn serve(port: u16) {
+    applog::init();
+    log::info!("headless serve {} ở cổng {}", env!("CARGO_PKG_VERSION"), port);
+    load_dotenv();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("không dựng được tokio runtime");
+    rt.block_on(server::run(port));
 }
 
 /// Nạp `.env` từ thư mục làm việc hoặc cạnh file thực thi.

@@ -287,8 +287,9 @@ export const api = {
   // Local
   scanAll: (accountId: number) => invoke<ScanAllReport>("scan_all", { accountId }),
   captureGame: (appId: number) => invoke<GameChecked>("capture_game", { appId }),
-  listLocal: (gameSlug?: string) =>
-    invoke<LocalSnapshot[]>("list_local", { gameSlug: gameSlug ?? null }),
+  /// Theo appid khi có: một game có thể có bản lưu dưới hai slug.
+  listLocal: (gameSlug?: string, appId?: number) =>
+    invoke<LocalSnapshot[]>("list_local", { gameSlug: gameSlug ?? null, appId: appId ?? null }),
   restoreLocal: (snapshotId: string) => invoke<RestoreReport>("restore_local", { snapshotId }),
 
   // Cloud

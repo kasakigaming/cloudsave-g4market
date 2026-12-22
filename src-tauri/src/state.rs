@@ -193,8 +193,14 @@ impl AppState {
             return Ok(a);
         }
         let steam = self.steam()?;
-        let bytes = std::fs::read(steam.appcache_appinfo())?;
-        let parsed = Arc::new(AppInfo::parse(&bytes)?);
+        // Đọc cả định dạng chia mảnh mới lẫn file cũ, bù bằng bản đã lưu: bộ
+        // đệm mới của Steam thiếu nhiều game (xem `AppInfo::load`).
+        let cache = appinfo_cache_path();
+        let parsed = Arc::new(
+            tokio::task::spawn_blocking(move || AppInfo::load(&steam, Some(&cache)))
+                .await
+                .map_err(|e| Error::Other(format!("luồng nạp appinfo bị huỷ: {e}")))??,
+        );
         *guard = Some(parsed.clone());
         Ok(parsed)
     }
@@ -243,6 +249,15 @@ impl Default for AppState {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Bản rút gọn thông tin app đã lưu, để bù cho bộ đệm appinfo thiếu game của
+/// Steam (xem `AppInfo::load`).
+pub fn appinfo_cache_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("cloudsave-g4market")
+        .join("appinfo-cache.json")
 }
 
 /// Id máy ổn định, sinh một lần rồi lưu lại.

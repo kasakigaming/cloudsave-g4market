@@ -89,6 +89,20 @@ pub struct LocalSnapshot {
     pub pushed_at: Option<DateTime<Utc>>,
 }
 
+/// Mã (slug) và tên mà một game đã mang trong kho, chọn từ các bản lưu của nó
+/// (mới nhất trước): bản mang tên thật thắng bản tên "App 1234567".
+///
+/// Game được nhận theo app id, không theo tên: tên lấy từ bộ đệm thông tin app
+/// của Steam, mà bộ đệm đó có lúc thiếu game. Thiếu tên là slug đổi, và nếu
+/// slug quyết định game thì bản lưu cũ biến khỏi game.
+pub fn identity_of(snaps: &[LocalSnapshot]) -> Option<(&str, &str)> {
+    snaps
+        .iter()
+        .find(|s| !crate::art::is_placeholder(&s.game_title))
+        .or_else(|| snaps.first())
+        .map(|s| (s.game_slug.as_str(), s.game_title.as_str()))
+}
+
 impl LocalSnapshot {
     /// Chữ ký nội dung: hai snapshot cùng chữ ký là cùng một trạng thái save.
     fn signature(&self) -> Vec<(RootToken, &str, &str)> {
@@ -202,11 +216,27 @@ impl LocalStore {
             return Ok(CaptureOutcome::Empty);
         }
 
+        // Một game giữ một mã dù tên nó lúc này có hay không (xem `identity_of`).
+        // Ngoại lệ: kho chỉ biết tên "App 1234567" mà lần này có tên thật.
+        let (slug, title) = match scan.app_id {
+            Some(id) => {
+                let mine = self.list_app(id)?;
+                match identity_of(&mine) {
+                    Some((s, t)) if !(crate::art::is_placeholder(t) && !crate::art::is_placeholder(&scan.title)) => (
+                        s.to_string(),
+                        if crate::art::is_placeholder(&scan.title) { t.to_string() } else { scan.title.clone() },
+                    ),
+                    _ => (scan.slug.clone(), scan.title.clone()),
+                }
+            }
+            None => (scan.slug.clone(), scan.title.clone()),
+        };
+
         let now = Utc::now();
         let snap = LocalSnapshot {
-            id: new_id(&scan.slug, now),
-            game_slug: scan.slug.clone(),
-            game_title: scan.title.clone(),
+            id: new_id(&slug, now),
+            game_slug: slug.clone(),
+            game_title: title,
             steam_appid: scan.app_id,
             account_id,
             created_at: now,
@@ -219,7 +249,7 @@ impl LocalStore {
             pushed_at: None,
         };
 
-        if let Some(latest) = self.latest(&scan.slug)? {
+        if let Some(latest) = self.latest(&slug)? {
             if latest.signature() == snap.signature() {
                 return Ok(CaptureOutcome::Unchanged { snapshot: latest });
             }
@@ -269,6 +299,15 @@ impl LocalStore {
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.created_at));
         Ok(out)
+    }
+
+    /// Mọi bản lưu của một game Steam, dưới bất kỳ mã nào, mới nhất trước.
+    pub fn list_app(&self, app_id: u32) -> Result<Vec<LocalSnapshot>> {
+        Ok(self
+            .list(None)?
+            .into_iter()
+            .filter(|s| s.steam_appid == Some(app_id))
+            .collect())
     }
 
     pub fn latest(&self, slug: &str) -> Result<Option<LocalSnapshot>> {
@@ -653,5 +692,85 @@ mod tests {
             .filter(|e| e.file_type().is_file())
             .count();
         assert_eq!(blobs, 2);
+    }
+
+    /// Như `scan_of`, với tên game do bên gọi đặt (slug theo tên, như `Scanner`).
+    fn scan_named(dir: &Path, title: &str, content: &[u8]) -> GameScan {
+        let mut s = scan_of(dir, &[("Game/slot1.sav", content)]);
+        s.title = title.to_string();
+        s.slug = crate::scan::slugify(title);
+        s
+    }
+
+    #[test]
+    fn a_game_keeps_its_slug_when_steam_forgets_its_name() {
+        let saves = tmpdir();
+        let store_dir = tmpdir();
+        let store = LocalStore::open(&store_dir.0).unwrap();
+
+        store.capture(&scan_named(&saves.0, "Palworld", b"v1"), 7, Trigger::Manual).unwrap();
+        // Steam's app info no longer holds the game: the scan calls it "App 1".
+        let CaptureOutcome::Created { snapshot } =
+            store.capture(&scan_named(&saves.0, "App 1", b"v2"), 7, Trigger::GameExit).unwrap()
+        else {
+            panic!("nội dung khác phải tạo bản mới")
+        };
+        assert_eq!(snapshot.game_slug, "palworld");
+        assert_eq!(snapshot.game_title, "Palworld");
+        assert_eq!(store.list(Some("palworld")).unwrap().len(), 2);
+        assert!(store.list(Some("app-1")).unwrap().is_empty());
+
+        // The same content again is "unchanged", found under the kept slug.
+        assert!(matches!(
+            store.capture(&scan_named(&saves.0, "App 1", b"v2"), 7, Trigger::GameExit).unwrap(),
+            CaptureOutcome::Unchanged { .. }
+        ));
+    }
+
+    #[test]
+    fn a_real_name_replaces_a_placeholder_slug() {
+        let saves = tmpdir();
+        let store_dir = tmpdir();
+        let store = LocalStore::open(&store_dir.0).unwrap();
+        store.capture(&scan_named(&saves.0, "App 1", b"v1"), 7, Trigger::Manual).unwrap();
+        let CaptureOutcome::Created { snapshot } =
+            store.capture(&scan_named(&saves.0, "Subnautica 2", b"v2"), 7, Trigger::Manual).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(snapshot.game_slug, "subnautica-2");
+        // Both slugs belong to app 1, and list_app sees them together, newest first.
+        let all = store.list_app(1).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].game_slug, "subnautica-2");
+        assert_eq!(identity_of(&all), Some(("subnautica-2", "Subnautica 2")));
+    }
+
+    #[test]
+    fn identity_prefers_a_real_name_over_a_newer_placeholder() {
+        let saves = tmpdir();
+        let store_dir = tmpdir();
+        let store = LocalStore::open(&store_dir.0).unwrap();
+        store.capture(&scan_named(&saves.0, "Stellar Blade", b"v1"), 7, Trigger::Manual).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // An older build of the app wrote this one under the placeholder slug.
+        let mut old = scan_named(&saves.0, "App 1", b"v2");
+        old.slug = "app-1".into();
+        let mut snap_dir_count = 0;
+        // Write it the way that build did: bypass the slug rule by giving no app id.
+        old.app_id = None;
+        store.capture(&old, 7, Trigger::Manual).unwrap();
+        for e in std::fs::read_dir(store_dir.0.join("snapshots").join("app-1")).unwrap().flatten() {
+            let p = e.path();
+            let mut snap: LocalSnapshot = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+            snap.steam_appid = Some(1);
+            std::fs::write(&p, serde_json::to_vec_pretty(&snap).unwrap()).unwrap();
+            snap_dir_count += 1;
+        }
+        assert_eq!(snap_dir_count, 1);
+        let all = store.list_app(1).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].game_slug, "app-1", "the placeholder one is the newest");
+        assert_eq!(identity_of(&all), Some(("stellar-blade", "Stellar Blade")));
     }
 }

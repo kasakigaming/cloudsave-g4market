@@ -198,7 +198,7 @@ pub async fn list_games(state: State<'_, AppState>, account_id: u32) -> Result<V
 /// Gộp ba tín hiệu: game đã cài, game Steam khai có save Cloud, và game từng
 /// có dữ liệu trong `userdata/`. Khớp một tín hiệu là đủ — sót game khó chịu
 /// hơn thừa game.
-async fn candidates(state: &AppState, account_id: u32) -> Result<Vec<GameCandidate>> {
+pub async fn candidates(state: &AppState, account_id: u32) -> Result<Vec<GameCandidate>> {
     let steam = state.steam()?;
     let appinfo = state.appinfo().await?;
     let manifest = state.manifest().await;
@@ -207,10 +207,14 @@ async fn candidates(state: &AppState, account_id: u32) -> Result<Vec<GameCandida
     let with_userdata: BTreeSet<u32> = steam.apps_with_userdata(account_id).into_iter().collect();
     let running = state.running_ids();
 
-    // Gom kho local theo slug một lần, thay vì đọc lại cho từng game.
-    let mut local: BTreeMap<String, Vec<LocalSnapshot>> = BTreeMap::new();
+    // Gom kho local theo app id một lần, thay vì đọc lại cho từng game. Theo
+    // app id chứ không theo slug: một game từng mất tên trong bộ đệm của Steam
+    // có bản lưu dưới hai slug (xem `local_store::identity_of`).
+    let mut local: BTreeMap<u32, Vec<LocalSnapshot>> = BTreeMap::new();
     for s in state.store.list(None)? {
-        local.entry(s.game_slug.clone()).or_default().push(s);
+        if let Some(id) = s.steam_appid {
+            local.entry(id).or_default().push(s);
+        }
     }
 
     let mut ids: BTreeSet<u32> = installed.keys().copied().collect();
@@ -231,19 +235,25 @@ async fn candidates(state: &AppState, account_id: u32) -> Result<Vec<GameCandida
             .app_name(app_id)
             .or_else(|| installed.get(&app_id).map(|a| a.name.clone()))
             .unwrap_or_else(|| format!("App {app_id}"));
-        // Mã nội bộ (slug) giữ theo tên gốc: bản lưu trên máy gắn với nó, đổi
-        // là bản lưu cũ biến khỏi game. Chỉ tên hiển thị được thay.
-        let slug = slugify(&base);
+        let snaps = local.get(&app_id);
+        let kept = snaps.and_then(|v| crate::local_store::identity_of(v));
+        // Mã nội bộ (slug) là mã game đã mang trong kho, nếu đã có: bản lưu trên
+        // máy gắn với nó, đổi là bản lưu cũ biến khỏi game. Chỉ tên hiển thị
+        // được thay.
+        let slug = kept.map_or_else(|| slugify(&base), |(s, _)| s.to_string());
         let title = if crate::art::is_placeholder(&base) {
             manifest
                 .as_ref()
                 .and_then(|m| m.by_steam_app(app_id).map(|(n, _)| n.to_owned()))
                 .or_else(|| crate::art::cached_name(app_id))
+                .or_else(|| {
+                    kept.map(|(_, t)| t.to_string())
+                        .filter(|t| !crate::art::is_placeholder(t))
+                })
                 .unwrap_or(base)
         } else {
             base
         };
-        let snaps = local.get(&slug);
 
         out.push(GameCandidate {
             app_id,
@@ -377,8 +387,13 @@ pub async fn capture_game(
 pub fn list_local(
     state: State<'_, AppState>,
     game_slug: Option<String>,
+    app_id: Option<u32>,
 ) -> Result<Vec<LocalSnapshot>> {
-    state.store.list(game_slug.as_deref())
+    // Theo app id khi có: một game có thể có bản lưu dưới hai slug.
+    match app_id {
+        Some(id) => state.store.list_app(id),
+        None => state.store.list(game_slug.as_deref()),
+    }
 }
 
 #[tauri::command]
@@ -417,7 +432,7 @@ pub async fn restore_local(
 /// tắt thì dùng tài khoản app đang theo dõi — đó cũng là tài khoản sẽ đăng nhập
 /// lần tới trong đại đa số trường hợp. Không có cái nào thì dừng, vì đoán sai
 /// tài khoản nghĩa là Steam dời save đi ngay lần quét kế tiếp.
-fn restore_plan(state: &AppState, source_account: Option<u32>) -> Result<restore::Plan> {
+pub fn restore_plan(state: &AppState, source_account: Option<u32>) -> Result<restore::Plan> {
     let target = crate::steam::locate::active_user_now()
         .or_else(|| state.watch_account())
         .ok_or_else(crate::steam::autocloud::no_account)?;
@@ -427,7 +442,7 @@ fn restore_plan(state: &AppState, source_account: Option<u32>) -> Result<restore
     })
 }
 
-fn refuse_if_running(state: &AppState, app_id: u32) -> Result<()> {
+pub fn refuse_if_running(state: &AppState, app_id: u32) -> Result<()> {
     if state.is_running(app_id) {
         // Ghi đè save trong lúc game chạy: game sẽ ghi đè lại khi thoát, hoặc
         // tệ hơn là đọc phải nửa file cũ nửa file mới.
@@ -436,7 +451,7 @@ fn refuse_if_running(state: &AppState, app_id: u32) -> Result<()> {
     Ok(())
 }
 
-fn context_for(state: &AppState, account_id: u32, app_id: u32) -> Result<RootContext> {
+pub fn context_for(state: &AppState, account_id: u32, app_id: u32) -> Result<RootContext> {
     let steam = state.steam()?;
     Ok(RootContext {
         game_install: steam
@@ -557,7 +572,7 @@ pub async fn cloud_games(state: State<'_, AppState>) -> Result<Vec<CloudGame>> {
 
 /// Gom các dòng snapshot (mới nhất trước) thành một dòng mỗi game. Tên lấy
 /// từ bản mới nhất.
-fn summarize_cloud_games(rows: &Value) -> Vec<CloudGame> {
+pub fn summarize_cloud_games(rows: &Value) -> Vec<CloudGame> {
     let mut by_app: BTreeMap<u32, CloudGame> = BTreeMap::new();
     for r in rows.as_array().into_iter().flatten() {
         let Some(app_id) = r

@@ -190,6 +190,12 @@ impl SteamInstall {
         self.root.join("appcache").join("appinfo.vdf")
     }
 
+    /// Steam (beta ~11/2026, magic v42) bỏ file đơn `appinfo.vdf`, thay bằng
+    /// thư mục chia 256 mảnh `appcache/appinfo/appinfo_00.vdf … _ff.vdf`.
+    pub fn appcache_appinfo_dir(&self) -> PathBuf {
+        self.root.join("appcache").join("appinfo")
+    }
+
     pub fn userdata_dir(&self, account_id: u32) -> PathBuf {
         self.root.join("userdata").join(account_id.to_string())
     }
